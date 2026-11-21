@@ -140,6 +140,48 @@ environment:
 
 ---
 
+## Contributing
+
+Contributions are welcome! Whether you are fixing a bug, refining charts, expanding the clinical Wisdom library, or adding a new feature, pull requests and issues are appreciated.
+
+### Development Workflow
+
+Requires **Node.js 22.5+** (Node 24 LTS recommended for `node:sqlite`).
+
+1. **Fork and clone** the repository, then install dependencies:
+   ```bash
+   git clone https://github.com/<your-username>/dosecraft.git
+   cd dosecraft
+   npm install
+   ```
+2. **Create a feature branch** from `main`:
+   ```bash
+   git checkout -b feat/your-improvement
+   ```
+3. **Run the development servers** (starts the Express backend with `tsx watch` and the Vite React frontend concurrently):
+   ```bash
+   npm run dev
+   ```
+   Open `http://localhost:5173` in your browser. Changes in `src/` and `server/` reload automatically.
+   *(Tip: Use **All logs → Load 12-week demo** in the UI to populate sample data across every chart and tab while testing.)*
+4. **Verify types and production build** before committing:
+   ```bash
+   npm run typecheck
+   npm run build
+   npm start
+   ```
+5. **Commit and push** your branch (ensure local `./data/`, `.env`, and any personal files remain untracked):
+   ```bash
+   git add .
+   git commit -m "Describe your improvement"
+   git push origin feat/your-improvement
+   ```
+6. **Open a Pull Request** against `main` describing what changed, why, and screenshots for UI updates.
+
+*Note: All contributions are licensed under **GNU AGPLv3** alongside the rest of the project.*
+
+---
+
 ## License
 
 This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** — see [LICENSE](LICENSE) for full terms.

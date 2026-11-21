@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+:root {
+  --dc-bg: #0b0b10;
+  --dc-card: #15151e;
+  --dc-card-elevated: #1c1c27;
+  --dc-border: rgba(255, 255, 255, 0.08);
+  --dc-border-strong: rgba(255, 255, 255, 0.16);
+  --dc-text: #f4f4f8;
+  --dc-muted: #9ca3af;
+  --dc-pill-bg: rgba(21, 21, 30, 0.85);
+  --dc-accent: #f97316;
+  --dc-accent-light: #fb7185;
+  --dc-accent-soft: rgba(249, 115, 22, 0.18);
+  color-scheme: dark;
+}
+
+html.light {
+  --dc-bg: #f3f4f8;
+  --dc-card: #ffffff;
+  --dc-card-elevated: #f8fafc;
+  --dc-border: rgba(15, 23, 42, 0.08);
+  --dc-border-strong: rgba(15, 23, 42, 0.16);
+  --dc-text: #0f172a;
+  --dc-muted: #64748b;
+  --dc-pill-bg: rgba(255, 255, 255, 0.88);
+  color-scheme: light;
+}
+
+body {
+  background-color: var(--dc-bg);
+  color: var(--dc-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  margin: 0;
+  min-height: 100vh;
+}
+
+.dc-card {
+  background-color: var(--dc-card);
+  border: 1px solid var(--dc-border);
+}
+
+.dc-card-elevated {
+  background-color: var(--dc-card-elevated);
+  border: 1px solid var(--dc-border);
+}
+
+.dc-glass-pill {
+  background-color: var(--dc-pill-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--dc-border-strong);
+}
+
+.dose-ring {
+  background: conic-gradient(from 140deg, #a855f7, #ec4899, #f97316, #eab308, #22c55e, #06b6d4, #a855f7);
+  padding: 2.5px;
+  border-radius: 9999px;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-area {
+    display: block !important;
+    position: static !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}

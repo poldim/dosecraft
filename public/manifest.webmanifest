@@ -1,0 +1,17 @@
+{
+  "name": "DoseCraft — GLP-1 Journey Tracker",
+  "short_name": "DoseCraft",
+  "description": "FOSS self-hosted GLP-1 journey, pharmacokinetics, supply, and analytics tracker",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0B0B10",
+  "theme_color": "#0B0B10",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

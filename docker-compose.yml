@@ -1,0 +1,31 @@
+services:
+  dosecraft:
+    build: .
+    # Once published to GitHub Container Registry, you can swap `build: .` for:
+    # image: ghcr.io/<your-github-username>/dosecraft:latest
+    container_name: dosecraft
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      # Stores embedded SQLite (dosecraft.db) + automatic JSON snapshots (latest-backup.json)
+      - ./data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+      - TZ=America/Los_Angeles
+      # Initial seeded local System Admin account (change password after first login)
+      - DEFAULT_ADMIN_USER=admin
+      - DEFAULT_ADMIN_NAME=Admin
+      - DEFAULT_ADMIN_PASSWORD=dosecraft
+      # Set to 'false' to require explicit sign-in even when only 1 local user exists
+      - AUTO_LOGIN_DEFAULT_USER=true
+      # Only System Admins can create new users when false (default)
+      - ALLOW_PUBLIC_REGISTRATION=false
+      # --- Authelia Forward-Auth SSO Configuration ---
+      # Enable ONLY when DoseCraft sits behind an authenticated reverse proxy (Traefik/Nginx/SWAG + Authelia)
+      - AUTH_TRUST_PROXY_HEADERS=false
+      - AUTH_HEADER_USER=Remote-User
+      - AUTH_HEADER_EMAIL=Remote-Email
+      - AUTH_HEADER_NAME=Remote-Name

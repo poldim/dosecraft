@@ -1,0 +1,48 @@
+# Sample Docker Compose configuration for DoseCraft
+# Copy to docker-compose.yml and customize environment variables and volume paths for your host.
+#
+# Quick start:
+#   cp docker-compose.example.yml docker-compose.yml
+#   docker compose up -d --build
+#
+# Data persistence:
+#   The container stores its embedded SQLite database (dosecraft.db) and automatic JSON
+#   backups inside /app/data. Mount any writable host directory or named Docker volume there.
+
+services:
+  dosecraft:
+    build: .
+    # Or pull a prebuilt image once published:
+    # image: ghcr.io/<your-github-username>/dosecraft:latest
+    container_name: dosecraft
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      # Generic persistent data directory on your Docker host
+      - ./data:/app/data
+      # Alternatively, use an absolute host path or named volume:
+      # - /srv/dosecraft/data:/app/data
+      # - dosecraft_data:/app/data
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+      - TZ=UTC
+      # Initial seeded System Admin credentials (change inside Profile Settings after first login)
+      - DEFAULT_ADMIN_USER=admin
+      - DEFAULT_ADMIN_NAME=Admin
+      - DEFAULT_ADMIN_PASSWORD=dosecraft
+      # Auto-sign-in when only one local account exists (set false for explicit login screen)
+      - AUTO_LOGIN_DEFAULT_USER=true
+      # Only System Admins can create users when false (recommended)
+      - ALLOW_PUBLIC_REGISTRATION=false
+      # Reverse-proxy forward-auth SSO (enable ONLY behind Traefik / Caddy / Nginx + Authelia)
+      - AUTH_TRUST_PROXY_HEADERS=false
+      - AUTH_HEADER_USER=Remote-User
+      - AUTH_HEADER_EMAIL=Remote-Email
+      - AUTH_HEADER_NAME=Remote-Name
+
+# Optional named volume definition:
+# volumes:
+#   dosecraft_data:

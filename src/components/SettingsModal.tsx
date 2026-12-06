@@ -77,6 +77,11 @@ export function SettingsModal({
   const [ageRange, setAgeRange] = useState(profile.ageRange);
   const [heightFeet, setHeightFeet] = useState(String(Math.floor(profile.heightInches / 12)));
   const [heightRemInches, setHeightRemInches] = useState(String(profile.heightInches % 12));
+  const [startWeightDisplay, setStartWeightDisplay] = useState(
+    profile.startWeightLb !== null
+      ? String(formatWeightValue(profile.startWeightLb, profile.units, 1))
+      : ''
+  );
   const [targetWeightDisplay, setTargetWeightDisplay] = useState(
     profile.targetWeightLb !== null
       ? String(formatWeightValue(profile.targetWeightLb, profile.units, 0))
@@ -112,6 +117,13 @@ export function SettingsModal({
 
   async function saveBasicProfileDetails() {
     const inches = (Number(heightFeet) || 0) * 12 + (Number(heightRemInches) || 0);
+    const parsedStart = Number(startWeightDisplay);
+    const startWeightLb =
+      startWeightDisplay.trim() && Number.isFinite(parsedStart) && parsedStart > 0
+        ? profile.units === 'metric'
+          ? Math.round(kgToLb(parsedStart) * 10) / 10
+          : Math.round(parsedStart * 10) / 10
+        : null;
     const parsedTarget = Number(targetWeightDisplay);
     const targetWeightLb =
       targetWeightDisplay.trim() && Number.isFinite(parsedTarget) && parsedTarget > 0
@@ -126,6 +138,7 @@ export function SettingsModal({
       gender,
       ageRange,
       heightInches: inches > 0 ? inches : profile.heightInches,
+      startWeightLb,
       targetWeightLb
     });
   }
@@ -295,6 +308,26 @@ export function SettingsModal({
                       className="w-10 text-right bg-black/20 rounded px-1.5 py-0.5"
                     />
                     <span className="text-xs text-[var(--dc-muted)]">in</span>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between px-4 py-3 gap-2">
+                  <div>
+                    <div className="text-[var(--dc-muted)]">Starting Weight</div>
+                    <div className="text-[11px] text-[var(--dc-muted)]/75">
+                      Leave blank to use earliest logged weight
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={startWeightDisplay}
+                      onChange={(e) => setStartWeightDisplay(e.target.value)}
+                      onBlur={saveBasicProfileDetails}
+                      placeholder="Auto"
+                      className="w-20 text-right bg-black/20 rounded px-2 py-0.5 tabular-nums"
+                    />
+                    <span className="text-xs text-[var(--dc-muted)]">{unitLabel}</span>
                   </div>
                 </div>
                 <div className="flex items-center justify-between px-4 py-3">

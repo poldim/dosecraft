@@ -10,6 +10,7 @@ import {
 import type {
   DailyLog,
   MedicationId,
+  PrescriptionDoc,
   ShotLog,
   SupplyItem,
   UserProfile
@@ -106,12 +107,58 @@ db.exec(`
     pharmacy TEXT NOT NULL DEFAULT '',
     lot_number TEXT NOT NULL DEFAULT '',
     cost REAL,
+    shipment_cost REAL,
+    shipment_vial_count INTEGER NOT NULL DEFAULT 1,
+    shipment_id TEXT NOT NULL DEFAULT '',
     currency TEXT NOT NULL DEFAULT 'USD',
+    prescription_id TEXT,
+    prescription_file TEXT NOT NULL DEFAULT '',
+    prescription_name TEXT NOT NULL DEFAULT '',
+    label_image_file TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS prescriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    medication TEXT NOT NULL DEFAULT 'Tirzepatide',
+    pharmacy TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
 `);
+
+// Migrate existing supply_items tables to include shipment, prescription, and vial label columns
+const supplyColumns = db
+  .prepare('PRAGMA table_info(supply_items)')
+  .all() as unknown as Array<{ name: string }>;
+if (!supplyColumns.some((c) => c.name === 'shipment_cost')) {
+  db.exec('ALTER TABLE supply_items ADD COLUMN shipment_cost REAL');
+}
+if (!supplyColumns.some((c) => c.name === 'shipment_vial_count')) {
+  db.exec('ALTER TABLE supply_items ADD COLUMN shipment_vial_count INTEGER NOT NULL DEFAULT 1');
+}
+if (!supplyColumns.some((c) => c.name === 'shipment_id')) {
+  db.exec("ALTER TABLE supply_items ADD COLUMN shipment_id TEXT NOT NULL DEFAULT ''");
+}
+if (!supplyColumns.some((c) => c.name === 'prescription_id')) {
+  db.exec('ALTER TABLE supply_items ADD COLUMN prescription_id TEXT');
+}
+if (!supplyColumns.some((c) => c.name === 'prescription_file')) {
+  db.exec("ALTER TABLE supply_items ADD COLUMN prescription_file TEXT NOT NULL DEFAULT ''");
+}
+if (!supplyColumns.some((c) => c.name === 'prescription_name')) {
+  db.exec("ALTER TABLE supply_items ADD COLUMN prescription_name TEXT NOT NULL DEFAULT ''");
+}
+if (!supplyColumns.some((c) => c.name === 'label_image_file')) {
+  db.exec("ALTER TABLE supply_items ADD COLUMN label_image_file TEXT NOT NULL DEFAULT ''");
+}
 
 // Migrate existing databases to include is_admin and ensure first user is System Admin
 const userColumns = db
@@ -157,7 +204,7 @@ export function createDefaultSettings(): UserSettingsBlob {
     gender: 'Male',
     ageRange: '35–44',
     heightInches: 68,
-    startWeightLb: 190,
+    startWeightLb: null,
     targetWeightLb: 140,
     units: 'imperial',
     doseUnit: 'mg',
@@ -272,8 +319,10 @@ export function mapUserRow(row: RawUserRow): UserProfile {
     gender: parsed.gender ?? defaults.gender,
     ageRange: parsed.ageRange ?? defaults.ageRange,
     heightInches: parsed.heightInches ?? defaults.heightInches,
-    startWeightLb: parsed.startWeightLb ?? defaults.startWeightLb,
-    targetWeightLb: parsed.targetWeightLb ?? defaults.targetWeightLb,
+    startWeightLb:
+      parsed.startWeightLb !== undefined ? parsed.startWeightLb : defaults.startWeightLb,
+    targetWeightLb:
+      parsed.targetWeightLb !== undefined ? parsed.targetWeightLb : defaults.targetWeightLb,
     units: parsed.units ?? defaults.units,
     doseUnit: parsed.doseUnit ?? defaults.doseUnit,
     medication: parsed.medication ?? defaults.medication,
@@ -435,9 +484,43 @@ export function getDailyLogsForUser(userId: string): DailyLog[] {
   }));
 }
 
+export function getPrescriptionsForUser(userId: string): PrescriptionDoc[] {
+  const rows = db
+    .prepare('SELECT * FROM prescriptions WHERE user_id = ? ORDER BY created_at DESC')
+    .all(userId) as unknown as Array<{
+    id: string;
+    user_id: string;
+    label: string;
+    medication: MedicationId;
+    pharmacy: string;
+    provider: string;
+    file_name: string;
+    original_name: string;
+    created_at: string;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    label: r.label,
+    medication: r.medication,
+    pharmacy: r.pharmacy,
+    provider: r.provider,
+    fileName: r.file_name,
+    originalName: r.original_name,
+    createdAt: r.created_at
+  }));
+}
+
 export function getSupplyItemsForUser(userId: string): SupplyItem[] {
   const rows = db
-    .prepare('SELECT * FROM supply_items WHERE user_id = ? ORDER BY expiry_date ASC, created_at DESC')
+    .prepare(
+      `SELECT s.*, p.file_name AS linked_rx_file, p.original_name AS linked_rx_name
+       FROM supply_items s
+       LEFT JOIN prescriptions p ON s.prescription_id = p.id
+       WHERE s.user_id = ?
+       ORDER BY s.expiry_date ASC, s.created_at DESC`
+    )
     .all(userId) as unknown as Array<{
     id: string;
     user_id: string;
@@ -458,7 +541,16 @@ export function getSupplyItemsForUser(userId: string): SupplyItem[] {
     pharmacy: string;
     lot_number: string;
     cost: number | null;
+    shipment_cost: number | null;
+    shipment_vial_count: number | null;
+    shipment_id: string | null;
     currency: string;
+    prescription_id: string | null;
+    prescription_file: string | null;
+    prescription_name: string | null;
+    linked_rx_file: string | null;
+    linked_rx_name: string | null;
+    label_image_file: string | null;
     notes: string;
     created_at: string;
   }>;
@@ -483,7 +575,14 @@ export function getSupplyItemsForUser(userId: string): SupplyItem[] {
     pharmacy: r.pharmacy,
     lotNumber: r.lot_number,
     cost: r.cost,
+    shipmentCost: r.shipment_cost ?? r.cost ?? null,
+    shipmentVialCount: Math.max(1, r.shipment_vial_count ?? r.quantity ?? 1),
+    shipmentId: r.shipment_id || '',
     currency: r.currency,
+    prescriptionId: r.prescription_id || null,
+    prescriptionFile: r.linked_rx_file || r.prescription_file || '',
+    prescriptionName: r.linked_rx_name || r.prescription_name || '',
+    labelImageFile: r.label_image_file || '',
     notes: r.notes,
     createdAt: r.created_at
   }));
@@ -591,7 +690,7 @@ export function seedInitialUserIfEmpty(): void {
     user.id,
     initialShotIso,
     'Tirzepatide',
-    6.8,
+    2.5,
     'Abdomen: Upper Right',
     0,
     'Initial DoseCraft baseline shot',

@@ -119,16 +119,51 @@ export const api = {
       method: 'DELETE'
     }),
 
-  createSupply: (item: Partial<SupplyItem>) =>
+  createSupply: (
+    item: Partial<SupplyItem> & {
+      splitShipment?: boolean;
+      prescriptionUpload?: { dataUrl: string; filename: string; label?: string } | null;
+      labelImageUpload?: string | null;
+    }
+  ) =>
     request<BootstrapPayload>('/api/supply', {
       method: 'POST',
       body: JSON.stringify(item)
     }),
 
-  updateSupply: (id: string, item: Partial<SupplyItem>) =>
+  updateSupply: (
+    id: string,
+    item: Partial<SupplyItem> & {
+      prescriptionUpload?: { dataUrl: string; filename: string; label?: string } | null;
+      removePrescription?: boolean;
+      labelImageUpload?: string | null;
+      removeLabelImage?: boolean;
+    }
+  ) =>
     request<BootstrapPayload>(`/api/supply/${id}`, {
       method: 'PUT',
       body: JSON.stringify(item)
+    }),
+
+  ocrVialLabel: (imageDataUrl: string) =>
+    request<{
+      mode: 'ai_vision' | 'browser_ocr';
+      provider?: string;
+      fallbackReason?: string;
+      parsed?: {
+        medication?: string | null;
+        blend?: string | null;
+        concentrationValue?: number | null;
+        concentrationFormat?: 'mg/mL' | 'mg/0.5mL' | null;
+        totalVolumeMl?: number | null;
+        pharmacy?: string | null;
+        lotNumber?: string | null;
+        expiryDate?: string | null;
+        rawText?: string;
+      };
+    }>('/api/supply/ocr', {
+      method: 'POST',
+      body: JSON.stringify({ imageDataUrl })
     }),
 
   deleteSupply: (id: string) =>
@@ -145,6 +180,7 @@ export const api = {
     request<{
       ok: boolean;
       imported: { shots: number; dailyLogs: number; supplyItems: number };
+      skipped: { shots: number; dailyLogs: number; supplyItems: number };
       bootstrap: BootstrapPayload;
     }>('/api/import', {
       method: 'POST',

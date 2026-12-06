@@ -1,11 +1,16 @@
 import { useMemo, useState } from 'react';
 import {
   Calculator,
+  Camera,
   ChevronDown,
   ChevronRight,
+  DollarSign,
   Edit3,
+  FileText,
   FlaskConical,
+  Image as ImageIcon,
   Plus,
+  Store,
   Syringe
 } from 'lucide-react';
 import { computeSupplySummary } from '../lib/pk-engine.js';
@@ -17,6 +22,7 @@ interface SupplyTabProps {
   shots: ShotLog[];
   supplyItems: SupplyItem[];
   onOpenAddSupply: () => void;
+  onOpenScanSupply: () => void;
   onEditSupply: (item: SupplyItem) => void;
   onUpdateSupplyStatus: (item: SupplyItem, status: 'sealed' | 'open' | 'empty') => Promise<void>;
   onOpenCalculators: (toolId?: CalculatorToolId) => void;
@@ -27,6 +33,7 @@ export function SupplyTab({
   shots,
   supplyItems,
   onOpenAddSupply,
+  onOpenScanSupply,
   onEditSupply,
   onUpdateSupplyStatus,
   onOpenCalculators
@@ -59,20 +66,35 @@ export function SupplyTab({
     return diff >= 0 ? `(${diff}d)` : `(Expired ${Math.abs(diff)}d ago)`;
   }
 
+  function formatMoney(amount: number, currency: string): string {
+    const symbols: Record<string, string> = { USD: '$', EUR: '€', GBP: '£', CAD: 'CA$' };
+    const sym = symbols[currency] ?? `${currency} `;
+    return `${sym}${amount.toFixed(2)}`;
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h2 className="text-2xl font-bold tracking-tight uppercase text-xs text-[var(--dc-muted)]">
           {profile.medication} Inventory
         </h2>
-        <button
-          type="button"
-          onClick={onOpenAddSupply}
-          style={{ backgroundColor: accent }}
-          className="px-4 py-2 rounded-full text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow"
-        >
-          <Plus className="w-3.5 h-3.5" /> Add
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenScanSupply}
+            className="px-3.5 py-2 rounded-full text-xs font-semibold border border-[var(--dc-border-strong)] hover:border-[var(--dc-accent)] inline-flex items-center gap-1.5 transition"
+          >
+            <Camera className="w-3.5 h-3.5" /> Scan vial
+          </button>
+          <button
+            type="button"
+            onClick={onOpenAddSupply}
+            style={{ backgroundColor: accent }}
+            className="px-4 py-2 rounded-full text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add
+          </button>
+        </div>
       </div>
 
       {supplyItems.length === 0 ? (
@@ -196,10 +218,75 @@ export function SupplyTab({
                                 {pct === 100 ? 'Full' : `${pct}% left`} · {item.remainingMg} / {item.totalMg} mg
                                 {item.blend ? ` · ${item.blend}` : ''}
                               </div>
-                              {item.expiryDate && (
-                                <div className="text-xs text-[var(--dc-muted)] mt-0.5">
-                                  BUD {item.expiryDate} {daysUntil(item.expiryDate)}
+                              {(item.expiryDate || item.receivedDate || item.lotNumber) && (
+                                <div className="text-xs text-[var(--dc-muted)] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  {item.expiryDate && (
+                                    <span>BUD {item.expiryDate} {daysUntil(item.expiryDate)}</span>
+                                  )}
+                                  {item.lotNumber && <span>· LOT {item.lotNumber}</span>}
+                                  {item.receivedDate && <span>· Shipped {item.receivedDate}</span>}
                                 </div>
+                              )}
+                              {(item.provider || item.pharmacy || item.cost !== null || item.shipmentCost !== null || item.prescriptionFile || item.labelImageFile) && (
+                                <div className="flex flex-wrap items-center gap-2 mt-2 text-xs">
+                                  {(item.provider || item.pharmacy) && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] text-[var(--dc-text)]">
+                                      <Store className="w-3 h-3 text-[var(--dc-muted)]" />
+                                      {[item.provider, item.pharmacy].filter(Boolean).join(' · ')}
+                                    </span>
+                                  )}
+                                  {(item.cost !== null || item.shipmentCost !== null) && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] text-[var(--dc-text)] tabular-nums">
+                                      <DollarSign className="w-3 h-3 text-emerald-400" />
+                                      {item.shipmentVialCount > 1 && item.shipmentCost !== null
+                                        ? `${formatMoney(
+                                            item.cost ?? item.shipmentCost / item.shipmentVialCount,
+                                            item.currency
+                                          )}/${item.type} · ${formatMoney(item.shipmentCost, item.currency)} (${item.shipmentVialCount} ${item.type === 'pen' ? 'pens' : 'vials'})`
+                                        : formatMoney(item.cost ?? item.shipmentCost ?? 0, item.currency)}
+                                    </span>
+                                  )}
+                                  {item.prescriptionFile && (
+                                    <a
+                                      href={`/api/supply/${item.id}/prescription`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--dc-border-strong)] hover:border-[var(--dc-accent)] text-[var(--dc-text)] transition"
+                                      title={item.prescriptionName || 'View prescription'}
+                                    >
+                                      <FileText className="w-3 h-3 text-amber-400" />
+                                      View Rx
+                                    </a>
+                                  )}
+                                  {item.labelImageFile && (
+                                    <a
+                                      href={`/api/supply/${item.id}/label`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--dc-border-strong)] hover:border-[var(--dc-accent)] text-[var(--dc-text)] transition"
+                                      title="View combined vial label photo"
+                                    >
+                                      <ImageIcon className="w-3 h-3 text-sky-400" />
+                                      View label
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                              {item.labelImageFile && (
+                                <a
+                                  href={`/api/supply/${item.id}/label`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="block mt-2.5 max-w-md"
+                                  title="Open full combined vial label"
+                                >
+                                  <img
+                                    src={`/api/supply/${item.id}/label`}
+                                    alt={`${item.medication} combined vial label`}
+                                    loading="lazy"
+                                    className="w-full max-h-28 object-contain rounded-xl bg-black/35 border border-white/10 hover:border-white/25 transition"
+                                  />
+                                </a>
                               )}
                             </div>
 

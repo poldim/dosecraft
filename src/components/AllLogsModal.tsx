@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   BatteryCharging,
   ChevronRight,
   Download,
@@ -49,9 +50,8 @@ interface AllLogsModalProps {
   onEditDailyLog: (date: string) => void;
   onDeleteDailyLog: (id: string) => Promise<void>;
   onImport: (format: 'json' | 'csv', content: string) => Promise<{
-    shots: number;
-    dailyLogs: number;
-    supplyItems: number;
+    imported: { shots: number; dailyLogs: number; supplyItems: number };
+    skipped: { shots: number; dailyLogs: number; supplyItems: number };
   }>;
   onLoadDemo: () => Promise<void>;
 }
@@ -111,6 +111,7 @@ export function AllLogsModal({
   const [importFormat, setImportFormat] = useState<'csv' | 'json'>('csv');
   const [importText, setImportText] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
   const [loadingDemo, setLoadingDemo] = useState(false);
 
   const accent = profile.appearance.accentColor;
@@ -172,11 +173,29 @@ export function AllLogsModal({
 
   async function runImport() {
     if (!importText.trim()) return;
+    setStatusMsg(null);
+    setDuplicateWarning(null);
     try {
       const res = await onImport(importFormat, importText);
+      const imported = res.imported ?? { shots: 0, dailyLogs: 0, supplyItems: 0 };
+      const skipped = res.skipped ?? { shots: 0, dailyLogs: 0, supplyItems: 0 };
       setStatusMsg(
-        `Imported ${res.shots} shots, ${res.dailyLogs} daily logs, ${res.supplyItems} supply items.`
+        `Imported ${imported.shots} shots, ${imported.dailyLogs} daily logs, ${imported.supplyItems} supply items.`
       );
+      const totalSkipped = skipped.shots + skipped.dailyLogs + skipped.supplyItems;
+      if (totalSkipped > 0) {
+        const parts: string[] = [];
+        if (skipped.shots > 0) parts.push(`${skipped.shots} ${skipped.shots === 1 ? 'shot' : 'shots'}`);
+        if (skipped.dailyLogs > 0) {
+          parts.push(`${skipped.dailyLogs} ${skipped.dailyLogs === 1 ? 'daily log' : 'daily logs'}`);
+        }
+        if (skipped.supplyItems > 0) {
+          parts.push(`${skipped.supplyItems} ${skipped.supplyItems === 1 ? 'supply item' : 'supply items'}`);
+        }
+        setDuplicateWarning(
+          `Skipped ${totalSkipped} identical ${totalSkipped === 1 ? 'entry' : 'entries'} to prevent duplicates (${parts.join(', ')}).`
+        );
+      }
       setImportText('');
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Import failed');
@@ -603,6 +622,12 @@ export function AllLogsModal({
                 {statusMsg}
               </div>
             )}
+            {duplicateWarning && (
+              <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>{duplicateWarning}</span>
+              </div>
+            )}
 
             <div className="dc-card-elevated rounded-2xl p-4 space-y-3">
               <div className="font-semibold text-sm">Export Full Backup</div>
@@ -641,7 +666,7 @@ export function AllLogsModal({
               </div>
               <p className="text-xs text-[var(--dc-muted)]">
                 CSV supports columns: <code>type,date,medication,dosage_mg,site,weight_lb,notes</code>{' '}
-                (or Apple Health / Shotsy exports).
+                (or Apple Health / Shotsy exports). Identical existing entries are automatically skipped.
               </p>
               <input
                 type="file"
@@ -655,11 +680,17 @@ export function AllLogsModal({
                 onChange={(e) => setImportText(e.target.value)}
                 placeholder={
                   importFormat === 'csv'
-                    ? 'type,date,medication,dosage_mg,site,weight_lb,notes\nshot,2026-11-12T14:00:00Z,Tirzepatide,6.8,Abdomen: Upper Mid,,\ndaily,2026-11-13,,,,192.4,Morning weight'
+                    ? 'type,date,medication,dosage_mg,site,weight_lb,notes\nshot,2026-11-12T14:00:00Z,Tirzepatide,5,Abdomen: Upper Mid,,\ndaily,2026-11-13,,,,192.4,Morning weight'
                     : '{"shots": [], "dailyLogs": []}'
                 }
                 className="w-full bg-black/25 border border-[var(--dc-border)] rounded-2xl p-3 text-xs font-mono"
               />
+              {duplicateWarning && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <span>{duplicateWarning}</span>
+                </div>
+              )}
               <div className="flex justify-between items-center gap-2">
                 <button
                   type="button"

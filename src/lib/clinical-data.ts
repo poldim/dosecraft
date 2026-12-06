@@ -20,12 +20,11 @@ export const MEDICATIONS: Record<MedicationId, MedicationSpec> = {
     tmaxHours: 46,
     bioavailabilityFactor: 0.80,
     defaultIntervalDays: 7,
-    standardDoses: [2.5, 5, 6.8, 7.5, 10, 12.5, 15],
+    standardDoses: [2.5, 5, 7.5, 10, 12.5, 15],
     defaultColors: {
       '2.5': '#06B6D4',
       '5': '#8B5CF6',
-      '6.8': '#10B981',
-      '7.5': '#3B82F6',
+      '7.5': '#10B981',
       '10': '#EC4899',
       '12.5': '#F59E0B',
       '15': '#F97316'

@@ -41,6 +41,7 @@ export function App() {
   const [editingLogDate, setEditingLogDate] = useState<string | undefined>(undefined);
   const [allLogsModal, setAllLogsModal] = useState<'logs' | 'import' | null>(null);
   const [showAddSupply, setShowAddSupply] = useState(false);
+  const [scanSupplyOnOpen, setScanSupplyOnOpen] = useState(false);
   const [editingSupply, setEditingSupply] = useState<SupplyItem | null>(null);
   const [calculatorsTool, setCalculatorsTool] = useState<CalculatorToolId | null | undefined>(
     undefined
@@ -233,10 +234,17 @@ export function App() {
             supplyItems={supplyItems}
             onOpenAddSupply={() => {
               setEditingSupply(null);
+              setScanSupplyOnOpen(false);
+              setShowAddSupply(true);
+            }}
+            onOpenScanSupply={() => {
+              setEditingSupply(null);
+              setScanSupplyOnOpen(true);
               setShowAddSupply(true);
             }}
             onEditSupply={(item) => {
               setEditingSupply(item);
+              setScanSupplyOnOpen(false);
               setShowAddSupply(true);
             }}
             onUpdateSupplyStatus={async (item, status) => {
@@ -363,7 +371,7 @@ export function App() {
           onImport={async (format, content) => {
             const res = await api.importData(format, content);
             applyUpdate(res.bootstrap);
-            return res.imported;
+            return { imported: res.imported, skipped: res.skipped };
           }}
           onLoadDemo={async () => {
             const next = await api.loadDemoJourney();
@@ -376,8 +384,12 @@ export function App() {
         <AddSupplyModal
           profile={user}
           editingItem={editingSupply}
+          prescriptions={data.prescriptions ?? []}
+          existingSupply={supplyItems}
+          initialScanOpen={scanSupplyOnOpen}
           onClose={() => {
             setShowAddSupply(false);
+            setScanSupplyOnOpen(false);
             setEditingSupply(null);
           }}
           onSave={async (payload) => {

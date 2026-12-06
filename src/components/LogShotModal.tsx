@@ -124,7 +124,37 @@ export function LogShotModal({
     pickDefaultVialId(medication, availableVials, shots, editingShot?.supplyId)
   );
 
-  const lastDoseForMed = shots.find((s) => s.medication === medication)?.dosageMg;
+  const sortedShotsDesc = useMemo(
+    () =>
+      [...shots].sort(
+        (a, b) => new Date(b.loggedAt).getTime() - new Date(a.loggedAt).getTime()
+      ),
+    [shots]
+  );
+
+  // Standard titration doses plus at most the single most-recent custom dose used by this user
+  const dosagePresets = useMemo(() => {
+    const standard = MEDICATIONS[medication].standardDoses;
+    const isStandard = (val: number) => standard.some((d) => Math.abs(d - val) < 1e-6);
+
+    const lastUniqueFromHistory = sortedShotsDesc.find(
+      (s) => s.medication === medication && s.dosageMg > 0 && !isStandard(s.dosageMg)
+    )?.dosageMg;
+
+    const editingCustom =
+      editingShot &&
+      editingShot.medication === medication &&
+      editingShot.dosageMg > 0 &&
+      !isStandard(editingShot.dosageMg)
+        ? editingShot.dosageMg
+        : undefined;
+
+    const uniqueDose = editingCustom ?? lastUniqueFromHistory;
+    if (uniqueDose === undefined) return standard;
+    return [...standard, uniqueDose].sort((a, b) => a - b);
+  }, [medication, sortedShotsDesc, editingShot]);
+
+  const lastDoseForMed = sortedShotsDesc.find((s) => s.medication === medication)?.dosageMg;
   const [dosageStr, setDosageStr] = useState(
     String(editingShot?.dosageMg ?? lastDoseForMed ?? MEDICATIONS[medication].standardDoses[0])
   );
@@ -172,7 +202,7 @@ export function LogShotModal({
   function handleMedicationChange(nextMed: MedicationId) {
     setMedication(nextMed);
     const nextMedDose =
-      shots.find((s) => s.medication === nextMed)?.dosageMg ??
+      sortedShotsDesc.find((s) => s.medication === nextMed)?.dosageMg ??
       MEDICATIONS[nextMed].standardDoses[0];
     setDosageStr(String(nextMedDose));
 
@@ -361,7 +391,7 @@ export function LogShotModal({
                 </div>
               </div>
               <div className="flex flex-wrap gap-1.5 justify-end">
-                {MEDICATIONS[medication].standardDoses.map((d) => (
+                {dosagePresets.map((d) => (
                   <button
                     key={d}
                     type="button"

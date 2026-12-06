@@ -10,7 +10,7 @@ interface AuthScreenProps {
 export function AuthScreen({ onSuccess }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [canRegister, setCanRegister] = useState(false);
-  const [username, setUsername] = useState('admin');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -110,7 +110,7 @@ export function AuthScreen({ onSuccess }: AuthScreenProps) {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password (default initial user: dosecraft)"
+            placeholder="Password"
             required
             className="w-full dc-card-elevated rounded-2xl px-4 py-3 text-sm focus:outline-none"
           />

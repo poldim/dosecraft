@@ -22,6 +22,7 @@ import {
   db,
   generateToken,
   getDailyLogsForUser,
+  getPrescriptionsForUser,
   getShotsForUser,
   getSupplyItemsForUser,
   getUserByApiToken,
@@ -44,7 +45,7 @@ const app = express();
 const PORT = Number(process.env.PORT || 3000);
 const ALLOW_PUBLIC_REGISTRATION = process.env.ALLOW_PUBLIC_REGISTRATION === 'true';
 
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '15mb' }));
 app.set('trust proxy', AUTH_TRUST_PROXY_HEADERS);
 
 function buildBootstrap(userId: string, req: AuthedRequest): BootstrapPayload {
@@ -58,6 +59,7 @@ function buildBootstrap(userId: string, req: AuthedRequest): BootstrapPayload {
     shots: getShotsForUser(userId),
     dailyLogs: getDailyLogsForUser(userId),
     supplyItems: getSupplyItemsForUser(userId),
+    prescriptions: getPrescriptionsForUser(userId),
     auth: {
       autheliaEnabled: AUTH_TRUST_PROXY_HEADERS,
       autheliaUser: autheliaHeaderUser,
@@ -561,47 +563,403 @@ app.delete('/api/logs/:id', requireAuth, (req: AuthedRequest, res: Response) => 
   res.json(buildBootstrap(user.id, req));
 });
 
+const PRESCRIPTIONS_DIR = path.join(DATA_DIR, 'prescriptions');
+const VIAL_LABELS_DIR = path.join(DATA_DIR, 'vial-labels');
+fs.mkdirSync(PRESCRIPTIONS_DIR, { recursive: true });
+fs.mkdirSync(VIAL_LABELS_DIR, { recursive: true });
+
+const ALLOWED_RX_MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif'
+};
+
+const ALLOWED_IMAGE_MIME_TO_EXT: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/webp': '.webp'
+};
+
+const EXT_TO_RX_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif'
+};
+
+const MAX_RX_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function savePrescriptionUpload(
+  upload: { dataUrl?: string; filename?: string } | null | undefined
+): { file: string; name: string } | null {
+  if (!upload?.dataUrl) return null;
+  const match = /^data:([^;]+);base64,(.+)$/s.exec(upload.dataUrl.trim());
+  if (!match) {
+    throw new Error('Invalid prescription file format. Please upload a PDF or image.');
+  }
+  const mime = match[1].toLowerCase().trim();
+  const ext = ALLOWED_RX_MIME_TO_EXT[mime];
+  if (!ext) {
+    throw new Error('Unsupported file type. Allowed formats: PDF, PNG, JPG, WEBP, GIF, HEIC.');
+  }
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > MAX_RX_BYTES) {
+    throw new Error('Prescription file must be non-empty and under 10 MB.');
+  }
+  const storedFile = `${crypto.randomUUID()}${ext}`;
+  fs.mkdirSync(PRESCRIPTIONS_DIR, { recursive: true });
+  fs.writeFileSync(path.join(PRESCRIPTIONS_DIR, storedFile), buf);
+  const rawName = path.basename((upload.filename || `prescription${ext}`).trim());
+  const cleanName = rawName.replace(/[^a-zA-Z0-9._ -]/g, '_').slice(0, 120) || `prescription${ext}`;
+  return { file: storedFile, name: cleanName };
+}
+
+function saveLabelImageUpload(dataUrl: string | null | undefined): string | null {
+  if (!dataUrl) return null;
+  const match = /^data:([^;]+);base64,(.+)$/s.exec(dataUrl.trim());
+  if (!match) {
+    throw new Error('Invalid vial label image format.');
+  }
+  const mime = match[1].toLowerCase().trim();
+  const ext = ALLOWED_IMAGE_MIME_TO_EXT[mime];
+  if (!ext) {
+    throw new Error('Unsupported label image type. Allowed: JPG, PNG, WEBP.');
+  }
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length === 0 || buf.length > MAX_RX_BYTES) {
+    throw new Error('Combined vial label image must be under 10 MB.');
+  }
+  const storedFile = `${crypto.randomUUID()}${ext}`;
+  fs.mkdirSync(VIAL_LABELS_DIR, { recursive: true });
+  fs.writeFileSync(path.join(VIAL_LABELS_DIR, storedFile), buf);
+  return storedFile;
+}
+
+function cleanupUnusedPrescription(filename: string | null | undefined): void {
+  if (!filename) return;
+  const safeName = path.basename(filename);
+  if (!safeName) return;
+  const supplyRef = db
+    .prepare('SELECT COUNT(*) as count FROM supply_items WHERE prescription_file = ?')
+    .get(safeName) as unknown as { count: number };
+  const rxRef = db
+    .prepare('SELECT COUNT(*) as count FROM prescriptions WHERE file_name = ?')
+    .get(safeName) as unknown as { count: number };
+  if (supplyRef.count === 0 && rxRef.count === 0) {
+    const fullPath = path.join(PRESCRIPTIONS_DIR, safeName);
+    if (fs.existsSync(fullPath)) {
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
+function cleanupUnusedLabelImage(filename: string | null | undefined): void {
+  if (!filename) return;
+  const safeName = path.basename(filename);
+  if (!safeName) return;
+  const refRow = db
+    .prepare('SELECT COUNT(*) as count FROM supply_items WHERE label_image_file = ?')
+    .get(safeName) as unknown as { count: number };
+  if (refRow.count === 0) {
+    const fullPath = path.join(VIAL_LABELS_DIR, safeName);
+    if (fs.existsSync(fullPath)) {
+      try {
+        fs.unlinkSync(fullPath);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
+function createPrescriptionRecord(params: {
+  userId: string;
+  label: string;
+  medication: MedicationId;
+  pharmacy: string;
+  provider: string;
+  fileName: string;
+  originalName: string;
+}): string {
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO prescriptions (id, user_id, label, medication, pharmacy, provider, file_name, original_name, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    params.userId,
+    params.label,
+    params.medication,
+    params.pharmacy,
+    params.provider,
+    params.fileName,
+    params.originalName,
+    now
+  );
+  return id;
+}
+
+// Vial Label OCR (uses user's configured Vision AI if enabled, otherwise signals browser OCR)
+app.post('/api/supply/ocr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const { imageDataUrl } = req.body as { imageDataUrl?: string };
+  if (!imageDataUrl || !imageDataUrl.startsWith('data:image/')) {
+    res.status(400).json({ error: 'A valid vial label image is required.' });
+    return;
+  }
+
+  const ai = user.aiConfig;
+  if (!ai || ai.provider === 'offline') {
+    res.json({ mode: 'browser_ocr' });
+    return;
+  }
+
+  const prompt = `You are reading a composite photo showing multiple angles of a small cylindrical GLP-1/GIP pharmacy vial label. Some text may be printed sideways/vertically or white-on-black.
+Extract ONLY what is visibly printed on the label and return strictly valid JSON (no markdown fences) with these optional keys:
+{
+  "medication": "Tirzepatide" | "Semaglutide" | "Retatrutide" | "Liraglutide" | null,
+  "blend": string | null,
+  "concentrationValue": number | null,
+  "concentrationFormat": "mg/mL" | "mg/0.5mL" | null,
+  "totalVolumeMl": number | null,
+  "pharmacy": string | null,
+  "lotNumber": string | null,
+  "expiryDate": "YYYY-MM-DD" | null,
+  "rawText": string
+}
+Notes:
+- For dual-ingredient compounded strengths like "16.6MG/2MG/ML", the GLP-1 concentrationValue is 16.6 with concentrationFormat "mg/mL".
+- If an additive like Niacinamide, B12, B6, or Glycine appears, set "blend" to e.g. "Tirzepatide + Niacinamide".
+- Convert BUD / EXP dates like "01/20/2027" into "2027-01-20".`;
+
+  const match = /^data:([^;]+);base64,(.+)$/s.exec(imageDataUrl.trim());
+  if (!match) {
+    res.status(400).json({ error: 'Invalid image data URL.' });
+    return;
+  }
+  const mime = match[1];
+  const base64 = match[2];
+
+  try {
+    let rawJsonText = '';
+
+    if (ai.provider === 'openai' && ai.apiKey) {
+      const resp = await fetch(`${(ai.baseUrl || 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ai.apiKey}`
+        },
+        body: JSON.stringify({
+          model: ai.model || 'gpt-4o-mini',
+          temperature: 0,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: imageDataUrl } }
+              ]
+            }
+          ]
+        })
+      });
+      if (!resp.ok) throw new Error(`OpenAI Vision returned ${resp.status}`);
+      const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      rawJsonText = data.choices?.[0]?.message?.content || '';
+    } else if (ai.provider === 'gemini' && ai.apiKey) {
+      const model = ai.model || 'gemini-2.0-flash';
+      const resp = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(ai.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  { text: prompt },
+                  { inline_data: { mime_type: mime, data: base64 } }
+                ]
+              }
+            ]
+          })
+        }
+      );
+      if (!resp.ok) throw new Error(`Gemini Vision returned ${resp.status}`);
+      const data = (await resp.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      rawJsonText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    } else if (ai.provider === 'ollama') {
+      const base = (ai.baseUrl || 'http://localhost:11434').replace(/\/$/, '');
+      const resp = await fetch(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: ai.model || 'llama3.2-vision',
+          prompt,
+          images: [base64],
+          stream: false
+        })
+      });
+      if (!resp.ok) throw new Error(`Ollama Vision returned ${resp.status}`);
+      const data = (await resp.json()) as { response?: string };
+      rawJsonText = data.response || '';
+    } else {
+      res.json({ mode: 'browser_ocr' });
+      return;
+    }
+
+    const stripped = rawJsonText
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const jsonMatch = /\{[\s\S]*\}/.exec(stripped);
+    if (!jsonMatch) {
+      res.json({ mode: 'browser_ocr', fallbackReason: 'AI response was not structured JSON' });
+      return;
+    }
+    const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    res.json({ mode: 'ai_vision', provider: ai.provider, parsed });
+  } catch (err) {
+    res.json({
+      mode: 'browser_ocr',
+      fallbackReason: err instanceof Error ? err.message : 'Vision AI unavailable'
+    });
+  }
+});
+
 // Supply Inventory CRUD
 app.post('/api/supply', requireAuth, (req: AuthedRequest, res: Response) => {
   const user = req.currentUser!;
-  const b = req.body as Partial<SupplyItem>;
-  const id = crypto.randomUUID();
+  const b = req.body as Partial<SupplyItem> & {
+    splitShipment?: boolean;
+    prescriptionUpload?: { dataUrl?: string; filename?: string; label?: string } | null;
+    labelImageUpload?: string | null;
+  };
   const now = new Date().toISOString();
+
+  let savedRx: { file: string; name: string } | null = null;
+  let savedLabelFile = '';
+  try {
+    savedRx = savePrescriptionUpload(b.prescriptionUpload);
+    savedLabelFile = saveLabelImageUpload(b.labelImageUpload) || '';
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid file upload' });
+    return;
+  }
+
+  let linkedPrescriptionId: string | null = null;
+  if (savedRx) {
+    const rxLabel =
+      b.prescriptionUpload?.label?.trim() ||
+      [b.pharmacy || b.provider || 'Prescription', b.medication || user.medication, b.receivedDate || now.slice(0, 10)]
+        .filter(Boolean)
+        .join(' · ');
+    linkedPrescriptionId = createPrescriptionRecord({
+      userId: user.id,
+      label: rxLabel,
+      medication: (b.medication || user.medication) as MedicationId,
+      pharmacy: b.pharmacy || '',
+      provider: b.provider || '',
+      fileName: savedRx.file,
+      originalName: savedRx.name
+    });
+  } else if (b.prescriptionId) {
+    const ownedRx = db
+      .prepare('SELECT id FROM prescriptions WHERE id = ? AND user_id = ?')
+      .get(b.prescriptionId, user.id) as unknown as { id: string } | undefined;
+    if (ownedRx) linkedPrescriptionId = ownedRx.id;
+  }
 
   const totalMg = Number(b.totalMg ?? 0);
   const remainingMg = b.status === 'empty' ? 0 : Number(b.remainingMg ?? totalMg);
+  const requestedQty = Math.max(1, Math.round(Number(b.quantity ?? 1)));
+  const shipmentVialCount = Math.max(
+    1,
+    Math.round(Number(b.shipmentVialCount ?? requestedQty))
+  );
+  const shipmentId = b.shipmentId || crypto.randomUUID();
+  const rawShipmentCost =
+    b.shipmentCost !== undefined
+      ? b.shipmentCost
+      : b.cost !== undefined
+      ? b.cost
+      : null;
+  const shipmentCost =
+    rawShipmentCost !== null && Number.isFinite(Number(rawShipmentCost))
+      ? Math.round(Number(rawShipmentCost) * 100) / 100
+      : null;
+  const perVialCost =
+    shipmentCost !== null
+      ? Math.round((shipmentCost / shipmentVialCount) * 100) / 100
+      : null;
 
-  db.prepare(
+  const shouldSplit = b.splitShipment !== false && requestedQty > 1;
+  const rowsToInsert = shouldSplit ? requestedQty : 1;
+
+  const insertStmt = db.prepare(
     `INSERT INTO supply_items (
       id, user_id, type, medication, concentration_format, concentration_value,
       amount_format, total_volume_ml, total_mg, remaining_mg, quantity,
       expiry_date, status, blend, received_date, provider, pharmacy,
-      lot_number, cost, currency, notes, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    user.id,
-    b.type || 'vial',
-    b.medication || user.medication,
-    b.concentrationFormat || 'mg/mL',
-    Number(b.concentrationValue ?? 10),
-    b.amountFormat || 'mL',
-    Number(b.totalVolumeMl ?? 3),
-    totalMg,
-    remainingMg,
-    Math.max(1, Number(b.quantity ?? 1)),
-    b.expiryDate || '',
-    b.status || 'sealed',
-    b.blend || '',
-    b.receivedDate || '',
-    b.provider || '',
-    b.pharmacy || '',
-    b.lotNumber || '',
-    b.cost ?? null,
-    b.currency || 'USD',
-    b.notes || '',
-    now
+      lot_number, cost, shipment_cost, shipment_vial_count, shipment_id, currency,
+      prescription_id, prescription_file, prescription_name, label_image_file, notes, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
+
+  for (let i = 0; i < rowsToInsert; i++) {
+    const rowStatus =
+      shouldSplit && b.status === 'open' && i > 0 ? 'sealed' : b.status || 'sealed';
+    const rowRemaining = rowStatus === 'empty' ? 0 : i === 0 ? remainingMg : totalMg;
+    insertStmt.run(
+      crypto.randomUUID(),
+      user.id,
+      b.type || 'vial',
+      b.medication || user.medication,
+      b.concentrationFormat || 'mg/mL',
+      Number(b.concentrationValue ?? 10),
+      b.amountFormat || 'mL',
+      Number(b.totalVolumeMl ?? 3),
+      totalMg,
+      rowRemaining,
+      shouldSplit ? 1 : requestedQty,
+      b.expiryDate || '',
+      rowStatus,
+      b.blend || '',
+      b.receivedDate || '',
+      b.provider || '',
+      b.pharmacy || '',
+      b.lotNumber || '',
+      perVialCost,
+      shipmentCost,
+      shipmentVialCount,
+      shipmentId,
+      b.currency || 'USD',
+      linkedPrescriptionId,
+      savedRx?.file || '',
+      savedRx?.name || '',
+      savedLabelFile,
+      b.notes || '',
+      now
+    );
+  }
 
   writeUserBackupSnapshot(user.id);
   res.status(201).json(buildBootstrap(user.id, req));
@@ -609,7 +967,135 @@ app.post('/api/supply', requireAuth, (req: AuthedRequest, res: Response) => {
 
 app.put('/api/supply/:id', requireAuth, (req: AuthedRequest, res: Response) => {
   const user = req.currentUser!;
-  const b = req.body as Partial<SupplyItem>;
+  const b = req.body as Partial<SupplyItem> & {
+    prescriptionUpload?: { dataUrl?: string; filename?: string; label?: string } | null;
+    removePrescription?: boolean;
+    labelImageUpload?: string | null;
+    removeLabelImage?: boolean;
+  };
+  const hasCost = Object.prototype.hasOwnProperty.call(b, 'cost');
+  const hasShipmentCost = Object.prototype.hasOwnProperty.call(b, 'shipmentCost');
+  const hasShipmentVialCount = Object.prototype.hasOwnProperty.call(b, 'shipmentVialCount');
+  const hasPrescriptionId = Object.prototype.hasOwnProperty.call(b, 'prescriptionId');
+
+  const existing = db
+    .prepare(
+      'SELECT cost, shipment_cost, shipment_vial_count, quantity, prescription_id, prescription_file, prescription_name, label_image_file, medication, pharmacy, provider, received_date FROM supply_items WHERE id = ? AND user_id = ?'
+    )
+    .get(String(req.params.id), user.id) as unknown as
+    | {
+        cost: number | null;
+        shipment_cost: number | null;
+        shipment_vial_count: number | null;
+        quantity: number;
+        prescription_id: string | null;
+        prescription_file: string | null;
+        prescription_name: string | null;
+        label_image_file: string | null;
+        medication: MedicationId;
+        pharmacy: string;
+        provider: string;
+        received_date: string;
+      }
+    | undefined;
+
+  let nextRxId = existing?.prescription_id || null;
+  let nextRxFile = existing?.prescription_file || '';
+  let nextRxName = existing?.prescription_name || '';
+  const oldRxFile = existing?.prescription_file || '';
+
+  let nextLabelFile = existing?.label_image_file || '';
+  const oldLabelFile = existing?.label_image_file || '';
+
+  if (b.removePrescription) {
+    nextRxId = null;
+    nextRxFile = '';
+    nextRxName = '';
+  } else if (b.prescriptionUpload?.dataUrl) {
+    try {
+      const saved = savePrescriptionUpload(b.prescriptionUpload);
+      if (saved) {
+        const rxLabel =
+          b.prescriptionUpload?.label?.trim() ||
+          [
+            b.pharmacy || existing?.pharmacy || b.provider || existing?.provider || 'Prescription',
+            b.medication || existing?.medication || user.medication,
+            b.receivedDate || existing?.received_date || new Date().toISOString().slice(0, 10)
+          ]
+            .filter(Boolean)
+            .join(' · ');
+        nextRxId = createPrescriptionRecord({
+          userId: user.id,
+          label: rxLabel,
+          medication: (b.medication || existing?.medication || user.medication) as MedicationId,
+          pharmacy: b.pharmacy ?? existing?.pharmacy ?? '',
+          provider: b.provider ?? existing?.provider ?? '',
+          fileName: saved.file,
+          originalName: saved.name
+        });
+        nextRxFile = saved.file;
+        nextRxName = saved.name;
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid prescription upload' });
+      return;
+    }
+  } else if (hasPrescriptionId) {
+    if (!b.prescriptionId) {
+      nextRxId = null;
+      nextRxFile = '';
+      nextRxName = '';
+    } else {
+      const ownedRx = db
+        .prepare('SELECT id, file_name, original_name FROM prescriptions WHERE id = ? AND user_id = ?')
+        .get(b.prescriptionId, user.id) as unknown as
+        | { id: string; file_name: string; original_name: string }
+        | undefined;
+      if (ownedRx) {
+        nextRxId = ownedRx.id;
+        nextRxFile = ownedRx.file_name;
+        nextRxName = ownedRx.original_name;
+      }
+    }
+  }
+
+  if (b.removeLabelImage) {
+    nextLabelFile = '';
+  } else if (b.labelImageUpload) {
+    try {
+      const savedLabel = saveLabelImageUpload(b.labelImageUpload);
+      if (savedLabel) nextLabelFile = savedLabel;
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid label image' });
+      return;
+    }
+  }
+
+  const nextShipmentVialCount = hasShipmentVialCount
+    ? Math.max(1, Math.round(Number(b.shipmentVialCount ?? 1)))
+    : Math.max(1, existing?.shipment_vial_count ?? existing?.quantity ?? 1);
+
+  let nextShipmentCost = existing?.shipment_cost ?? existing?.cost ?? null;
+  if (hasShipmentCost) {
+    nextShipmentCost =
+      b.shipmentCost !== null && b.shipmentCost !== undefined && Number.isFinite(Number(b.shipmentCost))
+        ? Math.round(Number(b.shipmentCost) * 100) / 100
+        : null;
+  }
+
+  let nextCost = existing?.cost ?? null;
+  if (hasCost) {
+    nextCost =
+      b.cost !== null && b.cost !== undefined && Number.isFinite(Number(b.cost))
+        ? Math.round(Number(b.cost) * 100) / 100
+        : null;
+  } else if (hasShipmentCost || hasShipmentVialCount) {
+    nextCost =
+      nextShipmentCost !== null
+        ? Math.round((nextShipmentCost / nextShipmentVialCount) * 100) / 100
+        : null;
+  }
+
   db.prepare(
     `UPDATE supply_items SET
       type = COALESCE(?, type),
@@ -628,8 +1114,14 @@ app.put('/api/supply/:id', requireAuth, (req: AuthedRequest, res: Response) => {
       provider = COALESCE(?, provider),
       pharmacy = COALESCE(?, pharmacy),
       lot_number = COALESCE(?, lot_number),
-      cost = COALESCE(?, cost),
+      cost = ?,
+      shipment_cost = ?,
+      shipment_vial_count = ?,
       currency = COALESCE(?, currency),
+      prescription_id = ?,
+      prescription_file = ?,
+      prescription_name = ?,
+      label_image_file = ?,
       notes = COALESCE(?, notes)
      WHERE id = ? AND user_id = ?`
   ).run(
@@ -649,19 +1141,132 @@ app.put('/api/supply/:id', requireAuth, (req: AuthedRequest, res: Response) => {
     b.provider ?? null,
     b.pharmacy ?? null,
     b.lotNumber ?? null,
-    b.cost ?? null,
+    nextCost,
+    nextShipmentCost,
+    nextShipmentVialCount,
     b.currency ?? null,
+    nextRxId,
+    nextRxFile,
+    nextRxName,
+    nextLabelFile,
     b.notes ?? null,
     String(req.params.id),
     user.id
   );
+
+  if (oldRxFile && oldRxFile !== nextRxFile) {
+    cleanupUnusedPrescription(oldRxFile);
+  }
+  if (oldLabelFile && oldLabelFile !== nextLabelFile) {
+    cleanupUnusedLabelImage(oldLabelFile);
+  }
   writeUserBackupSnapshot(user.id);
   res.json(buildBootstrap(user.id, req));
 });
 
+app.get('/api/supply/:id/prescription', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const row = db
+    .prepare(
+      `SELECT s.prescription_file, s.prescription_name, p.file_name AS linked_file, p.original_name AS linked_name
+       FROM supply_items s
+       LEFT JOIN prescriptions p ON s.prescription_id = p.id
+       WHERE s.id = ? AND s.user_id = ?`
+    )
+    .get(String(req.params.id), user.id) as unknown as
+    | {
+        prescription_file: string | null;
+        prescription_name: string | null;
+        linked_file: string | null;
+        linked_name: string | null;
+      }
+    | undefined;
+
+  const fileRef = row?.linked_file || row?.prescription_file;
+  if (!fileRef) {
+    res.status(404).json({ error: 'No prescription uploaded for this supply item' });
+    return;
+  }
+
+  const safeName = path.basename(fileRef);
+  const fullPath = path.join(PRESCRIPTIONS_DIR, safeName);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Prescription file not found on disk' });
+    return;
+  }
+
+  const ext = path.extname(safeName).toLowerCase();
+  const mime = EXT_TO_RX_MIME[ext] || 'application/octet-stream';
+  const downloadName = (row?.linked_name || row?.prescription_name || safeName).replace(/"/g, '');
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', `inline; filename="${downloadName}"`);
+  res.sendFile(fullPath);
+});
+
+app.get('/api/prescriptions/:id/file', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const row = db
+    .prepare('SELECT file_name, original_name FROM prescriptions WHERE id = ? AND user_id = ?')
+    .get(String(req.params.id), user.id) as unknown as
+    | { file_name: string; original_name: string }
+    | undefined;
+
+  if (!row?.file_name) {
+    res.status(404).json({ error: 'Prescription not found' });
+    return;
+  }
+
+  const safeName = path.basename(row.file_name);
+  const fullPath = path.join(PRESCRIPTIONS_DIR, safeName);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Prescription file not found on disk' });
+    return;
+  }
+
+  const ext = path.extname(safeName).toLowerCase();
+  const mime = EXT_TO_RX_MIME[ext] || 'application/octet-stream';
+  const downloadName = (row.original_name || safeName).replace(/"/g, '');
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', `inline; filename="${downloadName}"`);
+  res.sendFile(fullPath);
+});
+
+app.get('/api/supply/:id/label', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.currentUser!;
+  const row = db
+    .prepare('SELECT label_image_file FROM supply_items WHERE id = ? AND user_id = ?')
+    .get(String(req.params.id), user.id) as unknown as { label_image_file: string | null } | undefined;
+
+  if (!row?.label_image_file) {
+    res.status(404).json({ error: 'No vial label image saved for this item' });
+    return;
+  }
+
+  const safeName = path.basename(row.label_image_file);
+  const fullPath = path.join(VIAL_LABELS_DIR, safeName);
+  if (!fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Label image file not found on disk' });
+    return;
+  }
+
+  const ext = path.extname(safeName).toLowerCase();
+  const mime = EXT_TO_RX_MIME[ext] || 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', `inline; filename="vial-label${ext}"`);
+  res.sendFile(fullPath);
+});
+
 app.delete('/api/supply/:id', requireAuth, (req: AuthedRequest, res: Response) => {
   const user = req.currentUser!;
+  const existing = db
+    .prepare('SELECT prescription_file, label_image_file FROM supply_items WHERE id = ? AND user_id = ?')
+    .get(String(req.params.id), user.id) as unknown as
+    | { prescription_file: string | null; label_image_file: string | null }
+    | undefined;
+
   db.prepare('DELETE FROM supply_items WHERE id = ? AND user_id = ?').run(String(req.params.id), user.id);
+  cleanupUnusedPrescription(existing?.prescription_file);
+  cleanupUnusedLabelImage(existing?.label_image_file);
   writeUserBackupSnapshot(user.id);
   res.json(buildBootstrap(user.id, req));
 });
@@ -730,6 +1335,32 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
   let importedShots = 0;
   let importedLogs = 0;
   let importedSupply = 0;
+  let skippedShots = 0;
+  let skippedLogs = 0;
+  let skippedSupply = 0;
+
+  const findDuplicateShot = db.prepare(
+    `SELECT id FROM shots
+     WHERE user_id = ? AND logged_at = ? AND medication = ? AND ABS(dosage_mg - ?) < 0.0001
+     LIMIT 1`
+  );
+  const findShotById = db.prepare('SELECT id FROM shots WHERE id = ? AND user_id = ? LIMIT 1');
+  const findDailyByDate = db.prepare(
+    `SELECT weight_lb, hunger, food_noise, cravings, mood, energy, side_effects_json, feelings_json, notes
+     FROM daily_logs WHERE user_id = ? AND date = ? LIMIT 1`
+  );
+  const findSupplyById = db.prepare('SELECT id FROM supply_items WHERE id = ? AND user_id = ? LIMIT 1');
+  const findDuplicateSupply = db.prepare(
+    `SELECT id FROM supply_items
+     WHERE user_id = ?
+       AND medication = ?
+       AND ABS(total_mg - ?) < 0.0001
+       AND expiry_date = ?
+       AND lot_number = ?
+       AND ABS(concentration_value - ?) < 0.0001
+       AND received_date = ?
+     LIMIT 1`
+  );
 
   if (body.format === 'csv' && typeof body.content === 'string') {
     const rows = body.content.split(/\r?\n/).filter((line) => line.trim());
@@ -743,17 +1374,28 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
       const dateStr = rowMap.date || rowMap.logged_at || rowMap.timestamp;
       if (!dateStr) continue;
 
+      const parsedDate = new Date(dateStr);
+      if (Number.isNaN(parsedDate.getTime())) continue;
+
       const rowType = (rowMap.type || '').toLowerCase();
       if (rowType === 'shot' || (rowMap.dosage_mg && Number(rowMap.dosage_mg) > 0)) {
+        const isoLoggedAt = parsedDate.toISOString();
+        const med = rowMap.medication || user.medication;
+        const dose = Number(rowMap.dosage_mg || rowMap.dose || 2.5);
+        const dup = findDuplicateShot.get(user.id, isoLoggedAt, med, dose);
+        if (dup) {
+          skippedShots++;
+          continue;
+        }
         db.prepare(
           `INSERT INTO shots (id, user_id, logged_at, medication, dosage_mg, site, pain_level, notes, supply_id, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           crypto.randomUUID(),
           user.id,
-          new Date(dateStr).toISOString(),
-          rowMap.medication || user.medication,
-          Number(rowMap.dosage_mg || rowMap.dose || 2.5),
+          isoLoggedAt,
+          med,
+          dose,
           rowMap.site || user.activeSites[0] || 'Abdomen: Upper Right',
           0,
           rowMap.notes || 'Imported via CSV',
@@ -764,8 +1406,19 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
       } else if (rowMap.weight_lb || rowMap.weight || rowMap.weight_kg) {
         const rawWeight = Number(rowMap.weight_lb || rowMap.weight || rowMap.weight_kg);
         const weightLb = rowMap.weight_kg ? Math.round(kgToLb(rawWeight) * 10) / 10 : rawWeight;
-        const isoDate = new Date(dateStr).toISOString().slice(0, 10);
+        const isoDate = parsedDate.toISOString().slice(0, 10);
         if (Number.isFinite(weightLb) && weightLb > 0) {
+          const existingLog = findDailyByDate.get(user.id, isoDate) as unknown as
+            | { weight_lb: number | null }
+            | undefined;
+          if (
+            existingLog &&
+            existingLog.weight_lb !== null &&
+            Math.abs(existingLog.weight_lb - weightLb) < 0.01
+          ) {
+            skippedLogs++;
+            continue;
+          }
           db.prepare(
             `INSERT INTO daily_logs (id, user_id, date, weight_lb, source, side_effects_json, feelings_json, notes, updated_at)
              VALUES (?, ?, ?, ?, 'import', '[]', '[]', ?, ?)
@@ -787,15 +1440,28 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
 
     for (const s of payload.shots ?? []) {
       if (!s.dosageMg || !s.loggedAt) continue;
+      const parsedShotDate = new Date(s.loggedAt);
+      const isoLoggedAt = Number.isNaN(parsedShotDate.getTime())
+        ? s.loggedAt
+        : parsedShotDate.toISOString();
+      const med = s.medication || user.medication;
+      const dose = Number(s.dosageMg);
+      if (
+        (s.id && findShotById.get(s.id, user.id)) ||
+        findDuplicateShot.get(user.id, isoLoggedAt, med, dose)
+      ) {
+        skippedShots++;
+        continue;
+      }
       db.prepare(
         `INSERT INTO shots (id, user_id, logged_at, medication, dosage_mg, site, pain_level, notes, supply_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         crypto.randomUUID(),
         user.id,
-        s.loggedAt,
-        s.medication || user.medication,
-        Number(s.dosageMg),
+        isoLoggedAt,
+        med,
+        dose,
         s.site || user.activeSites[0] || 'Abdomen: Upper Right',
         Number(s.painLevel ?? 0),
         s.notes || '',
@@ -807,6 +1473,45 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
 
     for (const l of payload.dailyLogs ?? []) {
       if (!l.date) continue;
+      const isoDate = l.date.slice(0, 10);
+      const incomingSideEffects = JSON.stringify(l.sideEffects ?? []);
+      const incomingFeelings = JSON.stringify(l.feelings ?? []);
+      const existingLog = findDailyByDate.get(user.id, isoDate) as unknown as
+        | {
+            weight_lb: number | null;
+            hunger: number | null;
+            food_noise: number | null;
+            cravings: number | null;
+            mood: number | null;
+            energy: number | null;
+            side_effects_json: string;
+            feelings_json: string;
+            notes: string;
+          }
+        | undefined;
+
+      if (existingLog) {
+        const sameWeight =
+          (l.weightLb ?? null) === null
+            ? existingLog.weight_lb === null
+            : existingLog.weight_lb !== null &&
+              Math.abs(existingLog.weight_lb - Number(l.weightLb)) < 0.01;
+        const sameCheckin =
+          sameWeight &&
+          (l.hunger ?? null) === existingLog.hunger &&
+          (l.foodNoise ?? null) === existingLog.food_noise &&
+          (l.cravings ?? null) === existingLog.cravings &&
+          (l.mood ?? null) === existingLog.mood &&
+          (l.energy ?? null) === existingLog.energy &&
+          incomingSideEffects === (existingLog.side_effects_json || '[]') &&
+          incomingFeelings === (existingLog.feelings_json || '[]') &&
+          (l.notes ?? '') === (existingLog.notes || '');
+        if (sameCheckin) {
+          skippedLogs++;
+          continue;
+        }
+      }
+
       db.prepare(
         `INSERT INTO daily_logs (
           id, user_id, date, weight_lb, source, hunger, food_noise, cravings,
@@ -822,15 +1527,15 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
       ).run(
         crypto.randomUUID(),
         user.id,
-        l.date.slice(0, 10),
+        isoDate,
         l.weightLb ?? null,
         l.hunger ?? null,
         l.foodNoise ?? null,
         l.cravings ?? null,
-        JSON.stringify(l.sideEffects ?? []),
+        incomingSideEffects,
         l.mood ?? null,
         l.energy ?? null,
-        JSON.stringify(l.feelings ?? []),
+        incomingFeelings,
         l.stoolEase ?? null,
         l.bristolType ?? null,
         l.sleepQuality ?? null,
@@ -843,33 +1548,56 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
 
     for (const item of payload.supplyItems ?? []) {
       if (!item.medication || !item.totalMg) continue;
+      const totalMg = Number(item.totalMg);
+      const expiryDate = item.expiryDate || '';
+      const lotNumber = item.lotNumber || '';
+      const concVal = Number(item.concentrationValue ?? 10);
+      const receivedDate = item.receivedDate || '';
+      if (
+        (item.id && findSupplyById.get(item.id, user.id)) ||
+        findDuplicateSupply.get(
+          user.id,
+          item.medication,
+          totalMg,
+          expiryDate,
+          lotNumber,
+          concVal,
+          receivedDate
+        )
+      ) {
+        skippedSupply++;
+        continue;
+      }
       db.prepare(
         `INSERT INTO supply_items (
           id, user_id, type, medication, concentration_format, concentration_value,
           amount_format, total_volume_ml, total_mg, remaining_mg, quantity,
           expiry_date, status, blend, received_date, provider, pharmacy,
-          lot_number, cost, currency, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          lot_number, cost, shipment_cost, shipment_vial_count, shipment_id, currency, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         crypto.randomUUID(),
         user.id,
         item.type || 'vial',
         item.medication,
         item.concentrationFormat || 'mg/mL',
-        Number(item.concentrationValue ?? 10),
+        concVal,
         item.amountFormat || 'mL',
         Number(item.totalVolumeMl ?? 3),
-        Number(item.totalMg),
+        totalMg,
         Number(item.remainingMg ?? item.totalMg),
         Math.max(1, Number(item.quantity ?? 1)),
-        item.expiryDate || '',
+        expiryDate,
         item.status || 'sealed',
         item.blend || '',
-        item.receivedDate || '',
+        receivedDate,
         item.provider || '',
         item.pharmacy || '',
-        item.lotNumber || '',
+        lotNumber,
         item.cost ?? null,
+        item.shipmentCost ?? item.cost ?? null,
+        Math.max(1, Number(item.shipmentVialCount ?? item.quantity ?? 1)),
+        item.shipmentId || '',
         item.currency || 'USD',
         item.notes || '',
         new Date().toISOString()
@@ -882,6 +1610,7 @@ app.post('/api/import', requireAuth, (req: AuthedRequest, res: Response) => {
   res.json({
     ok: true,
     imported: { shots: importedShots, dailyLogs: importedLogs, supplyItems: importedSupply },
+    skipped: { shots: skippedShots, dailyLogs: skippedLogs, supplyItems: skippedSupply },
     bootstrap: buildBootstrap(user.id, req)
   });
 });

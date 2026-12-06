@@ -104,6 +104,18 @@ export interface DailyLog {
   updatedAt: string;
 }
 
+export interface PrescriptionDoc {
+  id: string;
+  userId: string;
+  label: string;
+  medication: MedicationId;
+  pharmacy: string;
+  provider: string;
+  fileName: string;
+  originalName: string;
+  createdAt: string;
+}
+
 export interface SupplyItem {
   id: string;
   userId: string;
@@ -124,7 +136,14 @@ export interface SupplyItem {
   pharmacy: string;
   lotNumber: string;
   cost: number | null;
+  shipmentCost: number | null;
+  shipmentVialCount: number;
+  shipmentId: string;
   currency: string;
+  prescriptionId: string | null;
+  prescriptionFile: string;
+  prescriptionName: string;
+  labelImageFile: string;
   notes: string;
   createdAt: string;
 }
@@ -152,5 +171,6 @@ export interface BootstrapPayload {
   shots: ShotLog[];
   dailyLogs: DailyLog[];
   supplyItems: SupplyItem[];
+  prescriptions: PrescriptionDoc[];
   auth: AuthContextInfo;
 }
